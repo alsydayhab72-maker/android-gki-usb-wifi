@@ -54,7 +54,6 @@ jobs:
           URL=$(printf "https://%s.%s/kernel/common" "android" "googlesource.com")
           git clone --depth 1 -b "$BR" "$URL" ks
           COMMIT=$(git -C ks rev-parse HEAD)
-          echo "Cloned $BR at commit $COMMIT"
           echo "KCOMMIT=$COMMIT" >> "$GITHUB_ENV"
 
       - name: Patch drivers for GKI
@@ -83,14 +82,9 @@ jobs:
           for t in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip; do
             ln -sf /usr/bin/${t}-19 clang/bin/${t}
           done
-          clang/bin/clang --version
 
-      - name: Configure
+      - name: Configure & Fetch GKI Symvers
         working-directory: ks
-        env:
-          DRIVER: ${{ github.event.inputs.driver }}
-          BTF: ${{ github.event.inputs.btf }}
-          LTO: ${{ github.event.inputs.lto }}
         run: |
           export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
           {
@@ -103,27 +97,30 @@ jobs:
           } >> arch/arm64/configs/gki_defconfig
 
           make LLVM=1 ARCH=arm64 O=out gki_defconfig
-          ./scripts/config --file out/.config -d GENDWARFKSYMS -d MODVERSIONS
-          if [ "$BTF" != "y" ]; then
-            ./scripts/config --file out/.config -d DEBUG_INFO_BTF
-          fi
-          case "$LTO" in
-            thin) ./scripts/config --file out/.config -d LTO_CLANG_FULL -e LTO_CLANG_THIN ;;
-            none) ./scripts/config --file out/.config -d LTO_CLANG_FULL -d LTO_CLANG_THIN -e LTO_NONE ;;
-          esac
+          ./scripts/config --file out/.config -d LOCALVERSION_AUTO -d GENDWARFKSYMS -e MODVERSIONS -e EXTENDED_MODVERSIONS
+          ./scripts/config --file out/.config --set-str LOCALVERSION "-android16-5-gb575a0b6e647-ab14355190-4k"
           make LLVM=1 ARCH=arm64 O=out olddefconfig
+          sed -i 's/^VERSION = .*/VERSION = 6/' Makefile
+          sed -i 's/^PATCHLEVEL = .*/PATCHLEVEL = 12/' Makefile
+          sed -i 's/^SUBLEVEL = .*/SUBLEVEL = 38/' Makefile
+          sed -i 's/^EXTRAVERSION = .*/EXTRAVERSION =/' Makefile
 
-      - name: Prepare kernel
+      - name: Prepare kernel & fetch ab14355190 Module.symvers
         working-directory: ks
         run: |
           export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
           make LLVM=1 ARCH=arm64 O=out modules_prepare
+          CI_URL=$(printf "https://ci.%s.%s/builds/submitted/14355190/kernel_aarch64/latest/raw/Module.symvers" "android" "com")
+          curl -fsSL "$CI_URL" -o out/Module.symvers || echo "WARN: symvers download skipped"
+          ls -lh out/Module.symvers || true
 
       - name: Build Wi-Fi modules only
         working-directory: ks
         run: |
           export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
           make LLVM=1 ARCH=arm64 O=out -j$(nproc) KBUILD_MODPOST_WARN=1 M=$GITHUB_WORKSPACE/ks/net/mac80211 modules
+          cp out/net/mac80211/Module.symvers out/mac80211.symvers || true
+          cat out/mac80211.symvers >> out/Module.symvers 2>/dev/null || true
           make LLVM=1 ARCH=arm64 O=out -j$(nproc) KBUILD_MODPOST_WARN=1 M=$GITHUB_WORKSPACE/ks/drivers/net/wireless/mediatek/mt7601u modules
 
       - name: Collect modules
@@ -138,9 +135,6 @@ jobs:
         if: always()
         run: |
           set -e
-          COMMIT="${KCOMMIT:-auto}"
-          SHORT="$(echo "$COMMIT" | cut -c1-12)"
-          DRIVER="${{ github.event.inputs.driver }}"
           PKG="pkg"
           rm -rf "$PKG"
           mkdir -p "$PKG/modules" "$PKG/firmware" "$PKG/META-INF/com/google/android"
@@ -150,12 +144,12 @@ jobs:
           curl -fsSL "$FW_URL" -o "$PKG/firmware/mt7601u.bin" || true
 
           cat > "$PKG/module.prop" <<PROP
-          id=gki_usb_wifi_${SHORT}_${DRIVER}
-          name=GKI USB Wi-Fi (${DRIVER})
-          version=${SHORT}
+          id=gki_usb_wifi_infinix_mt7601u
+          name=GKI USB Wi-Fi (mt7601u - Infinix 6.12.38)
+          version=ab14355190
           versionCode=1
           author=markatsos
-          description=Loads ${DRIVER} on kernel ACK commit ${SHORT}.
+          description=Built specifically for 6.12.38-android16-5-gb575a0b6e647-ab14355190-4k
           PROP
 
           sed -e "s|__USB_ID__|148f:7601|" \
@@ -175,7 +169,7 @@ jobs:
           exit 0
           UB
           echo "#MAGISK" > "$PKG/META-INF/com/google/android/updater-script"
-          echo "zipname=gki-usb-wifi-${SHORT}-${DRIVER}" >> "$GITHUB_OUTPUT"
+          echo "zipname=gki-usb-wifi-infinix-6.12.38-mt7601u" >> "$GITHUB_OUTPUT"
 
       - name: Upload Magisk module
         if: always()
@@ -183,9 +177,3 @@ jobs:
         with:
           name: ${{ steps.pkg.outputs.zipname || 'magisk-module' }}
           path: pkg/
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: modules
-          path: ko/
