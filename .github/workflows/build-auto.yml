@@ -116,6 +116,7 @@ jobs:
           esac
 
           make LLVM=1 ARCH=arm64 O=out gki_defconfig
+          ./scripts/config --file out/.config -d DEBUG_INFO_NONE -e DEBUG_INFO -e DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT
           if [ "$BTF" != "y" ]; then
             ./scripts/config --file out/.config -d DEBUG_INFO_BTF
           fi
