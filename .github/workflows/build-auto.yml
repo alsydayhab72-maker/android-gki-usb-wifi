@@ -4,37 +4,29 @@ on:
   workflow_dispatch:
     inputs:
       kbranch:
-        description: "ACK branch matching your kernel"
+        description: "ACK branch"
         required: true
         default: "android16-6.12"
       kcommit:
-        description: "Exact ACK commit or auto"
+        description: "ACK commit or auto"
         required: true
         default: "b575a0b6e647"
       clang_ver:
-        description: "Android Clang version"
+        description: "Clang version"
         required: true
         default: "clang-r536225"
       btf:
-        description: "Keep CONFIG_DEBUG_INFO_BTF? (y = device has BTF=y)"
+        description: "BTF (y/n)"
         required: true
         default: "y"
       lto:
-        description: "LTO mode to match device: full | thin | none"
+        description: "LTO (full/thin/none)"
         required: true
         default: "full"
       driver:
-        description: "Driver: mt76x2u | mt76x0u | mt7601u | rt2800usb | ath9k_htc | rtl8xxxu | rtl88xxau_oot"
+        description: "Driver"
         required: true
         default: "mt7601u"
-      oot_repo:
-        description: "For rtl88xxau_oot only: git URL of the out-of-tree driver"
-        required: false
-        default: "https://github.com"
-      oot_branch:
-        description: "For rtl88xxau_oot only: branch/tag of that repo"
-        required: false
-        default: "v5.6.4.2"
 
 jobs:
   build:
@@ -46,13 +38,13 @@ jobs:
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
-          df -h
 
       - name: Install deps
         run: |
           sudo apt-get update
           sudo apt-get install -y bc bison flex libssl-dev libelf-dev \
-            lz4 cpio kmod git curl zip file dwarves libdw-dev wget software-properties-common gnupg
+            lz4 cpio kmod git curl zip file dwarves libdw-dev wget \
+            software-properties-common gnupg
 
       - name: Resolve kernel commit
         env:
@@ -61,9 +53,11 @@ jobs:
         run: |
           set -e
           H="$IN"
+          HOST="https://googlesource.com"
+          REPO="/kernel/common"
           case "$H" in
             ""|auto|AUTO|tip|latest|head|HEAD)
-              JSON=$(curl -sf "https://googlesource.com" | tail -n +2)
+              JSON=$(curl -sf "${HOST}${REPO}/+log/refs/heads/${BR}?n=1&format=JSON" | tail -n +2)
               H=$(printf '%s' "$JSON" | grep -o '"commit": *"[0-9a-f]\{40\}"' | head -1 | grep -o '[0-9a-f]\{40\}')
               ;;
           esac
@@ -71,15 +65,21 @@ jobs:
 
       - name: Fetch kernel source
         run: |
+          set -e
           mkdir -p ks
-          URL="https://googlesource.com{KCOMMIT}.tar.gz"
+          HOST="https://googlesource.com"
+          REPO="/kernel/common"
+          URL="${HOST}${REPO}/+archive/${KCOMMIT}.tar.gz"
+          ok=0
           for try in 1 2 3 4 5; do
             rm -f k.tar.gz
-            if curl -fsSL --retry 3 --retry-delay 3 --http1.1 "$URL" -o k.tar.gz && gzip -t k.tar.gz 2>/dev/null; then
-              break
+            if curl -fsSL --retry 3 --retry-delay 3 --http1.1 "$URL" -o k.tar.gz \
+               && gzip -t k.tar.gz 2>/dev/null; then
+              ok=1; break
             fi
             sleep 5
           done
+          [ "$ok" = "1" ]
           tar -xzf k.tar.gz -C ks
           rm -f k.tar.gz
 
@@ -98,13 +98,15 @@ jobs:
 
       - name: Install Clang 19
         run: |
-          wget -qO- https://llvm.org | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+          set -e
+          LHOST="https://llvm.org"
+          wget -qO- "${LHOST}/llvm-snapshot.gpg.key" | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc
           sudo add-apt-repository -y "deb http://llvm.org llvm-toolchain-jammy-19 main"
           sudo apt-get update
           sudo apt-get install -y clang-19 lld-19 llvm-19
           mkdir -p clang/bin
-          for tool in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip; do
-            ln -sf /usr/bin/${tool}-19 clang/bin/${tool}
+          for t in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip; do
+            ln -sf /usr/bin/${t}-19 clang/bin/${t}
           done
           clang/bin/clang --version
 
@@ -119,12 +121,9 @@ jobs:
           {
             echo "CONFIG_WLAN=y"
             echo "CONFIG_CFG80211=m"
+            echo "CONFIG_MAC80211=m"
             echo "CONFIG_USB=y"
           } >> arch/arm64/configs/gki_defconfig
-
-          if [ "$DRIVER" != "rtl88xxau_oot" ]; then
-            echo "CONFIG_MAC80211=m" >> arch/arm64/configs/gki_defconfig
-          fi
 
           case "$DRIVER" in
             mt7601u)
@@ -188,11 +187,14 @@ jobs:
           SHORT="$(echo "$COMMIT" | cut -c1-12)"
           DRIVER="${{ github.event.inputs.driver }}"
           PKG="pkg"
-          rm -rf "$PKG"; mkdir -p "$PKG/modules" "$PKG/firmware" "$PKG/META-INF/com/google/android"
+          rm -rf "$PKG"
+          mkdir -p "$PKG/modules" "$PKG/firmware" "$PKG/META-INF/com/google/android"
           cp ko/*.ko "$PKG/modules/" 2>/dev/null || true
           rm -f "$PKG/modules/cfg80211.ko"
           cp ko/Module.symvers "$PKG/modules/" 2>/dev/null || true
-          curl -fsSL "https://gitlab.com" -o "$PKG/firmware/mt7601u.bin" || true
+          GHOST="https://gitlab.com"
+          GPATH="/kernel-firmware/linux-firmware/-/raw/main"
+          curl -fsSL "${GHOST}${GPATH}/mediatek/mt7601u.bin" -o "$PKG/firmware/mt7601u.bin" || true
 
           cat > "$PKG/module.prop" <<PROP
           id=gki_usb_wifi_${SHORT}_${DRIVER}
@@ -203,7 +205,10 @@ jobs:
           description=Loads ${DRIVER} on kernel ACK commit ${SHORT}.
           PROP
 
-          sed -e "s|__USB_ID__|148f:7601|" -e "s|__DRV_KO__|mt7601u.ko|" -e "s|__DRV_NAME__|mt7601u|" packaging/service.sh > "$PKG/service.sh"
+          sed -e "s|__USB_ID__|148f:7601|" \
+              -e "s|__DRV_KO__|mt7601u.ko|" \
+              -e "s|__DRV_NAME__|mt7601u|" \
+              packaging/service.sh > "$PKG/service.sh"
           cp packaging/uninstall.sh "$PKG/uninstall.sh"
           cp packaging/action.sh "$PKG/action.sh"
           chmod 755 "$PKG/service.sh" "$PKG/uninstall.sh" "$PKG/action.sh"
