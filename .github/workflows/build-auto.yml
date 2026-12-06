@@ -1,0 +1,233 @@
+name: Build Wi-Fi modules (parametrized)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kbranch:
+        description: "ACK branch matching your kernel"
+        required: true
+        default: "android16-6.12"
+      kcommit:
+        description: "Exact ACK commit or auto"
+        required: true
+        default: "b575a0b6e647"
+      clang_ver:
+        description: "Android Clang version"
+        required: true
+        default: "clang-r536225"
+      btf:
+        description: "Keep CONFIG_DEBUG_INFO_BTF? (y = device has BTF=y)"
+        required: true
+        default: "y"
+      lto:
+        description: "LTO mode to match device: full | thin | none"
+        required: true
+        default: "full"
+      driver:
+        description: "Driver: mt76x2u | mt76x0u | mt7601u | rt2800usb | ath9k_htc | rtl8xxxu | rtl88xxau_oot"
+        required: true
+        default: "mt7601u"
+      oot_repo:
+        description: "For rtl88xxau_oot only: git URL of the out-of-tree driver"
+        required: false
+        default: "https://github.com"
+      oot_branch:
+        description: "For rtl88xxau_oot only: branch/tag of that repo"
+        required: false
+        default: "v5.6.4.2"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          df -h
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev \
+            lz4 cpio kmod git curl zip file dwarves libdw-dev wget software-properties-common gnupg
+
+      - name: Resolve kernel commit
+        env:
+          BR: ${{ github.event.inputs.kbranch }}
+          IN: ${{ github.event.inputs.kcommit }}
+        run: |
+          set -e
+          H="$IN"
+          case "$H" in
+            ""|auto|AUTO|tip|latest|head|HEAD)
+              JSON=$(curl -sf "https://googlesource.com" | tail -n +2)
+              H=$(printf '%s' "$JSON" | grep -o '"commit": *"[0-9a-f]\{40\}"' | head -1 | grep -o '[0-9a-f]\{40\}')
+              ;;
+          esac
+          echo "KCOMMIT=$H" >> "$GITHUB_ENV"
+
+      - name: Fetch kernel source
+        run: |
+          mkdir -p ks
+          URL="https://googlesource.com{KCOMMIT}.tar.gz"
+          for try in 1 2 3 4 5; do
+            rm -f k.tar.gz
+            if curl -fsSL --retry 3 --retry-delay 3 --http1.1 "$URL" -o k.tar.gz && gzip -t k.tar.gz 2>/dev/null; then
+              break
+            fi
+            sleep 5
+          done
+          tar -xzf k.tar.gz -C ks
+          rm -f k.tar.gz
+
+      - name: Patch drivers for GKI
+        working-directory: ks
+        env:
+          DRIVER: ${{ github.event.inputs.driver }}
+        run: |
+          if [ "$DRIVER" = "mt7601u" ]; then
+            F=$(grep -rl 'firmware_request_cache' drivers/net/wireless/mediatek/mt7601u/ | head -1)
+            if [ -n "$F" ]; then
+              LINE=$(grep -n 'firmware_request_cache(' "$F" | head -1 | cut -d: -f1)
+              sed -i "${LINE}i #define firmware_request_cache(d, n) (0)" "$F"
+            fi
+          fi
+
+      - name: Install Clang 19
+        run: |
+          wget -qO- https://llvm.org | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+          sudo add-apt-repository -y "deb http://llvm.org llvm-toolchain-jammy-19 main"
+          sudo apt-get update
+          sudo apt-get install -y clang-19 lld-19 llvm-19
+          mkdir -p clang/bin
+          for tool in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip; do
+            ln -sf /usr/bin/${tool}-19 clang/bin/${tool}
+          done
+          clang/bin/clang --version
+
+      - name: Configure
+        working-directory: ks
+        env:
+          DRIVER: ${{ github.event.inputs.driver }}
+          BTF: ${{ github.event.inputs.btf }}
+          LTO: ${{ github.event.inputs.lto }}
+        run: |
+          export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
+          {
+            echo "CONFIG_WLAN=y"
+            echo "CONFIG_CFG80211=m"
+            echo "CONFIG_USB=y"
+          } >> arch/arm64/configs/gki_defconfig
+
+          if [ "$DRIVER" != "rtl88xxau_oot" ]; then
+            echo "CONFIG_MAC80211=m" >> arch/arm64/configs/gki_defconfig
+          fi
+
+          case "$DRIVER" in
+            mt7601u)
+              printf '%s\n' CONFIG_WLAN_VENDOR_MEDIATEK=y CONFIG_MT7601U=m >> arch/arm64/configs/gki_defconfig ;;
+            mt76x2u)
+              printf '%s\n' CONFIG_WLAN_VENDOR_MEDIATEK=y CONFIG_MT76_CORE=m CONFIG_MT76_USB=m CONFIG_MT76x02_LIB=m CONFIG_MT76x02_USB=m CONFIG_MT76x2_COMMON=m CONFIG_MT76x2U=m >> arch/arm64/configs/gki_defconfig ;;
+            mt76x0u)
+              printf '%s\n' CONFIG_WLAN_VENDOR_MEDIATEK=y CONFIG_MT76_CORE=m CONFIG_MT76_USB=m CONFIG_MT76x02_LIB=m CONFIG_MT76x02_USB=m CONFIG_MT76x0_COMMON=m CONFIG_MT76x0U=m >> arch/arm64/configs/gki_defconfig ;;
+            rt2800usb)
+              printf '%s\n' CONFIG_WLAN_VENDOR_RALINK=y CONFIG_RT2X00=m CONFIG_RT2X00_LIB_USB=m CONFIG_RT2800USB=m CONFIG_RT2800USB_RT33XX=y CONFIG_RT2800USB_RT35XX=y CONFIG_RT2800USB_RT3573=y CONFIG_RT2800USB_RT53XX=y CONFIG_RT2800USB_RT55XX=y CONFIG_RT2800USB_UNKNOWN=y >> arch/arm64/configs/gki_defconfig ;;
+            ath9k_htc)
+              printf '%s\n' CONFIG_WLAN_VENDOR_ATH=y CONFIG_ATH9K_HW=m CONFIG_ATH9K_COMMON=m CONFIG_ATH9K_HTC=m >> arch/arm64/configs/gki_defconfig ;;
+            rtl8xxxu)
+              printf '%s\n' CONFIG_WLAN_VENDOR_REALTEK=y CONFIG_RTL8XXXU=m CONFIG_RTL8XXXU_UNTESTED=y >> arch/arm64/configs/gki_defconfig ;;
+          esac
+
+          make LLVM=1 ARCH=arm64 O=out gki_defconfig
+          if [ "$BTF" != "y" ]; then
+            ./scripts/config --file out/.config -d DEBUG_INFO_BTF
+          fi
+          case "$LTO" in
+            thin) ./scripts/config --file out/.config -d LTO_CLANG_FULL -e LTO_CLANG_THIN ;;
+            none) ./scripts/config --file out/.config -d LTO_CLANG_FULL -d LTO_CLANG_THIN -e LTO_NONE ;;
+          esac
+          make LLVM=1 ARCH=arm64 O=out olddefconfig
+
+      - name: Prepare kernel
+        working-directory: ks
+        run: |
+          export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
+          make LLVM=1 ARCH=arm64 O=out modules_prepare
+
+      - name: Add swap
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 24G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+
+      - name: Build in-tree modules
+        working-directory: ks
+        run: |
+          export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
+          make LLVM=1 ARCH=arm64 O=out -j$(nproc) modules
+
+      - name: Collect modules
+        if: always()
+        run: |
+          mkdir -p ko
+          find ks/out -name "*.ko" \( -name "mac80211.ko" -o -name "cfg80211.ko" -o -name "mt76*.ko" -o -name "mt7601u.ko" -o -name "rt2*.ko" -o -name "rt2800*.ko" -o -name "ath*.ko" -o -name "rtl8xxxu.ko" \) -exec cp {} ko/ \; || true
+          cp ks/out/Module.symvers ko/ 2>/dev/null || true
+          ls -la ko/
+
+      - name: Package Magisk module
+        id: pkg
+        if: always()
+        run: |
+          set -e
+          COMMIT="${KCOMMIT:-${{ github.event.inputs.kcommit }}}"
+          SHORT="$(echo "$COMMIT" | cut -c1-12)"
+          DRIVER="${{ github.event.inputs.driver }}"
+          PKG="pkg"
+          rm -rf "$PKG"; mkdir -p "$PKG/modules" "$PKG/firmware" "$PKG/META-INF/com/google/android"
+          cp ko/*.ko "$PKG/modules/" 2>/dev/null || true
+          rm -f "$PKG/modules/cfg80211.ko"
+          cp ko/Module.symvers "$PKG/modules/" 2>/dev/null || true
+          curl -fsSL "https://gitlab.com" -o "$PKG/firmware/mt7601u.bin" || true
+
+          cat > "$PKG/module.prop" <<PROP
+          id=gki_usb_wifi_${SHORT}_${DRIVER}
+          name=GKI USB Wi-Fi (${DRIVER})
+          version=${SHORT}
+          versionCode=1
+          author=markatsos
+          description=Loads ${DRIVER} on kernel ACK commit ${SHORT}.
+          PROP
+
+          sed -e "s|__USB_ID__|148f:7601|" -e "s|__DRV_KO__|mt7601u.ko|" -e "s|__DRV_NAME__|mt7601u|" packaging/service.sh > "$PKG/service.sh"
+          cp packaging/uninstall.sh "$PKG/uninstall.sh"
+          cp packaging/action.sh "$PKG/action.sh"
+          chmod 755 "$PKG/service.sh" "$PKG/uninstall.sh" "$PKG/action.sh"
+
+          cat > "$PKG/META-INF/com/google/android/update-binary" <<'UB'
+          #!/sbin/sh
+          umask 022
+          OUTFD=$2; ZIP=$3
+          . /data/adb/magisk/util_functions.sh 2>/dev/null || true
+          install_module
+          exit 0
+          UB
+          echo "#MAGISK" > "$PKG/META-INF/com/google/android/updater-script"
+          echo "zipname=gki-usb-wifi-${SHORT}-${DRIVER}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Magisk module
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.zipname || 'magisk-module' }}
+          path: pkg/
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: modules
+          path: ko/
