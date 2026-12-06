@@ -123,14 +123,14 @@ jobs:
         working-directory: ks
         run: |
           export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
-          make LLVM=1 ARCH=arm64 O=out -j$(nproc) M=$GITHUB_WORKSPACE/ks/net/mac80211 modules
-          make LLVM=1 ARCH=arm64 O=out -j$(nproc) M=$GITHUB_WORKSPACE/ks/drivers/net/wireless/mediatek/mt7601u modules
+          make LLVM=1 ARCH=arm64 O=out -j$(nproc) KBUILD_MODPOST_WARN=1 M=$GITHUB_WORKSPACE/ks/net/mac80211 modules
+          make LLVM=1 ARCH=arm64 O=out -j$(nproc) KBUILD_MODPOST_WARN=1 M=$GITHUB_WORKSPACE/ks/drivers/net/wireless/mediatek/mt7601u modules
 
       - name: Collect modules
         if: always()
         run: |
           mkdir -p ko
-          find ks/out -name "*.ko" -exec cp {} ko/ \; || true
+          find ks -name "*.ko" -exec cp {} ko/ \; || true
           ls -la ko/
 
       - name: Package Magisk module
