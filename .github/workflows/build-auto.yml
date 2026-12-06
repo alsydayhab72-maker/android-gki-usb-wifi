@@ -292,7 +292,7 @@ jobs:
         working-directory: ks
         run: |
           export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
-          make LLVM=1 ARCH=arm64 O=out -j$(nproc)
+          make LLVM=1 ARCH=arm64 O=out -j$(nproc) modules
 
       - name: Build out-of-tree Realtek driver
         if: ${{ github.event.inputs.driver == 'rtl88xxau_oot' }}
