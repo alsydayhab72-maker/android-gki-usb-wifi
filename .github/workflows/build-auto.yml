@@ -123,8 +123,8 @@ jobs:
         working-directory: ks
         run: |
           export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
-          make LLVM=1 ARCH=arm64 O=out -j$(nproc) M=net/mac80211 modules
-          make LLVM=1 ARCH=arm64 O=out -j$(nproc) M=drivers/net/wireless/mediatek/mt7601u modules
+          make LLVM=1 ARCH=arm64 O=out -j$(nproc) M=$GITHUB_WORKSPACE/ks/net/mac80211 modules
+          make LLVM=1 ARCH=arm64 O=out -j$(nproc) M=$GITHUB_WORKSPACE/ks/drivers/net/wireless/mediatek/mt7601u modules
 
       - name: Collect modules
         if: always()
