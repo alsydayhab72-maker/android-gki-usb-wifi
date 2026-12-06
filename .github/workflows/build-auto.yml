@@ -98,25 +98,12 @@ jobs:
             echo "CONFIG_CFG80211=m"
             echo "CONFIG_MAC80211=m"
             echo "CONFIG_USB=y"
+            echo "CONFIG_WLAN_VENDOR_MEDIATEK=y"
+            echo "CONFIG_MT7601U=m"
           } >> arch/arm64/configs/gki_defconfig
 
-          case "$DRIVER" in
-            mt7601u)
-              printf '%s\n' CONFIG_WLAN_VENDOR_MEDIATEK=y CONFIG_MT7601U=m >> arch/arm64/configs/gki_defconfig ;;
-            mt76x2u)
-              printf '%s\n' CONFIG_WLAN_VENDOR_MEDIATEK=y CONFIG_MT76_CORE=m CONFIG_MT76_USB=m CONFIG_MT76x02_LIB=m CONFIG_MT76x02_USB=m CONFIG_MT76x2_COMMON=m CONFIG_MT76x2U=m >> arch/arm64/configs/gki_defconfig ;;
-            mt76x0u)
-              printf '%s\n' CONFIG_WLAN_VENDOR_MEDIATEK=y CONFIG_MT76_CORE=m CONFIG_MT76_USB=m CONFIG_MT76x02_LIB=m CONFIG_MT76x02_USB=m CONFIG_MT76x0_COMMON=m CONFIG_MT76x0U=m >> arch/arm64/configs/gki_defconfig ;;
-            rt2800usb)
-              printf '%s\n' CONFIG_WLAN_VENDOR_RALINK=y CONFIG_RT2X00=m CONFIG_RT2X00_LIB_USB=m CONFIG_RT2800USB=m CONFIG_RT2800USB_RT33XX=y CONFIG_RT2800USB_RT35XX=y CONFIG_RT2800USB_RT3573=y CONFIG_RT2800USB_RT53XX=y CONFIG_RT2800USB_RT55XX=y CONFIG_RT2800USB_UNKNOWN=y >> arch/arm64/configs/gki_defconfig ;;
-            ath9k_htc)
-              printf '%s\n' CONFIG_WLAN_VENDOR_ATH=y CONFIG_ATH9K_HW=m CONFIG_ATH9K_COMMON=m CONFIG_ATH9K_HTC=m >> arch/arm64/configs/gki_defconfig ;;
-            rtl8xxxu)
-              printf '%s\n' CONFIG_WLAN_VENDOR_REALTEK=y CONFIG_RTL8XXXU=m CONFIG_RTL8XXXU_UNTESTED=y >> arch/arm64/configs/gki_defconfig ;;
-          esac
-
           make LLVM=1 ARCH=arm64 O=out gki_defconfig
-          ./scripts/config --file out/.config -d DEBUG_INFO_NONE -e DEBUG_INFO -e DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT
+          ./scripts/config --file out/.config -d GENDWARFKSYMS -d MODVERSIONS
           if [ "$BTF" != "y" ]; then
             ./scripts/config --file out/.config -d DEBUG_INFO_BTF
           fi
@@ -132,26 +119,18 @@ jobs:
           export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
           make LLVM=1 ARCH=arm64 O=out modules_prepare
 
-      - name: Add swap
-        run: |
-          sudo swapoff -a || true
-          sudo fallocate -l 24G /mnt/swapfile
-          sudo chmod 600 /mnt/swapfile
-          sudo mkswap /mnt/swapfile
-          sudo swapon /mnt/swapfile
-
-      - name: Build in-tree modules
+      - name: Build Wi-Fi modules only
         working-directory: ks
         run: |
           export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
-          make LLVM=1 ARCH=arm64 O=out -j$(nproc) modules
+          make LLVM=1 ARCH=arm64 O=out -j$(nproc) M=net/mac80211 modules
+          make LLVM=1 ARCH=arm64 O=out -j$(nproc) M=drivers/net/wireless/mediatek/mt7601u modules
 
       - name: Collect modules
         if: always()
         run: |
           mkdir -p ko
-          find ks/out -name "*.ko" \( -name "mac80211.ko" -o -name "cfg80211.ko" -o -name "mt76*.ko" -o -name "mt7601u.ko" -o -name "rt2*.ko" -o -name "rt2800*.ko" -o -name "ath*.ko" -o -name "rtl8xxxu.ko" \) -exec cp {} ko/ \; || true
-          cp ks/out/Module.symvers ko/ 2>/dev/null || true
+          find ks/out -name "*.ko" -exec cp {} ko/ \; || true
           ls -la ko/
 
       - name: Package Magisk module
@@ -167,7 +146,6 @@ jobs:
           mkdir -p "$PKG/modules" "$PKG/firmware" "$PKG/META-INF/com/google/android"
           cp ko/*.ko "$PKG/modules/" 2>/dev/null || true
           rm -f "$PKG/modules/cfg80211.ko"
-          cp ko/Module.symvers "$PKG/modules/" 2>/dev/null || true
           FW_URL=$(printf "https://%s/kernel-firmware/linux-firmware/-/raw/main/mediatek/mt7601u.bin" "gitlab.com")
           curl -fsSL "$FW_URL" -o "$PKG/firmware/mt7601u.bin" || true
 
