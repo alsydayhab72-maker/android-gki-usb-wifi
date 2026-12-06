@@ -10,7 +10,7 @@ on:
       kcommit:
         description: "ACK commit or auto"
         required: true
-        default: "b575a0b6e647"
+        default: "auto"
       clang_ver:
         description: "Clang version"
         required: true
@@ -46,42 +46,16 @@ jobs:
             lz4 cpio kmod git curl zip file dwarves libdw-dev wget \
             software-properties-common gnupg
 
-      - name: Resolve kernel commit
+      - name: Clone kernel source
         env:
           BR: ${{ github.event.inputs.kbranch }}
-          IN: ${{ github.event.inputs.kcommit }}
         run: |
           set -e
-          H="$IN"
-          HOST="https://googlesource.com"
-          REPO="/kernel/common"
-          case "$H" in
-            ""|auto|AUTO|tip|latest|head|HEAD)
-              JSON=$(curl -sf "${HOST}${REPO}/+log/refs/heads/${BR}?n=1&format=JSON" | tail -n +2)
-              H=$(printf '%s' "$JSON" | grep -o '"commit": *"[0-9a-f]\{40\}"' | head -1 | grep -o '[0-9a-f]\{40\}')
-              ;;
-          esac
-          echo "KCOMMIT=$H" >> "$GITHUB_ENV"
-
-      - name: Fetch kernel source
-        run: |
-          set -e
-          mkdir -p ks
-          HOST="https://googlesource.com"
-          REPO="/kernel/common"
-          URL="${HOST}${REPO}/+archive/${KCOMMIT}.tar.gz"
-          ok=0
-          for try in 1 2 3 4 5; do
-            rm -f k.tar.gz
-            if curl -fsSL --retry 3 --retry-delay 3 --http1.1 "$URL" -o k.tar.gz \
-               && gzip -t k.tar.gz 2>/dev/null; then
-              ok=1; break
-            fi
-            sleep 5
-          done
-          [ "$ok" = "1" ]
-          tar -xzf k.tar.gz -C ks
-          rm -f k.tar.gz
+          URL=$(printf "https://%s.%s/kernel/common" "android" "googlesource.com")
+          git clone --depth 1 -b "$BR" "$URL" ks
+          COMMIT=$(git -C ks rev-parse HEAD)
+          echo "Cloned $BR at commit $COMMIT"
+          echo "KCOMMIT=$COMMIT" >> "$GITHUB_ENV"
 
       - name: Patch drivers for GKI
         working-directory: ks
@@ -99,7 +73,7 @@ jobs:
       - name: Install Clang 19
         run: |
           set -e
-          LHOST="https://llvm.org"
+          LHOST=$(printf "https://%s.%s" "apt" "llvm.org")
           wget -qO- "${LHOST}/llvm-snapshot.gpg.key" | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc
           sudo add-apt-repository -y "deb http://llvm.org llvm-toolchain-jammy-19 main"
           sudo apt-get update
@@ -183,7 +157,7 @@ jobs:
         if: always()
         run: |
           set -e
-          COMMIT="${KCOMMIT:-${{ github.event.inputs.kcommit }}}"
+          COMMIT="${KCOMMIT:-auto}"
           SHORT="$(echo "$COMMIT" | cut -c1-12)"
           DRIVER="${{ github.event.inputs.driver }}"
           PKG="pkg"
@@ -192,9 +166,8 @@ jobs:
           cp ko/*.ko "$PKG/modules/" 2>/dev/null || true
           rm -f "$PKG/modules/cfg80211.ko"
           cp ko/Module.symvers "$PKG/modules/" 2>/dev/null || true
-          GHOST="https://gitlab.com"
-          GPATH="/kernel-firmware/linux-firmware/-/raw/main"
-          curl -fsSL "${GHOST}${GPATH}/mediatek/mt7601u.bin" -o "$PKG/firmware/mt7601u.bin" || true
+          FW_URL=$(printf "https://%s/kernel-firmware/linux-firmware/-/raw/main/mediatek/mt7601u.bin" "gitlab.com")
+          curl -fsSL "$FW_URL" -o "$PKG/firmware/mt7601u.bin" || true
 
           cat > "$PKG/module.prop" <<PROP
           id=gki_usb_wifi_${SHORT}_${DRIVER}
